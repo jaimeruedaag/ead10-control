@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Control EAD10</title>
+<style>
+:root{--bg:#15171a;--panel:#1f2226;--line:#363b42;--txt:#f0eee9;--dim:#a5abb3;--led:#ff5a45;--ok:#6fd08c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.45 system-ui,sans-serif}
+main{max-width:980px;margin:auto;padding:16px;display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:800px){main{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}header,#logBox{grid-column:1/-1}}
+main>*{min-width:0}
+.row>button{min-width:0}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+h1{font-size:20px;margin:0;flex:1 1 140px}
+h2{font-size:16px;margin:0 0 12px}
+section,details{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+button,select,input[type=text]{font:inherit;color:var(--txt);background:#2a2e34;border:1px solid var(--line);border-radius:8px;min-height:44px;padding:8px 14px;max-width:100%}
+button{cursor:pointer}
+button:hover{border-color:var(--dim)}
+:focus-visible{outline:2px solid var(--led);outline-offset:2px}
+button.on{background:var(--led);border-color:var(--led);color:#190502;font-weight:600}
+#status{flex-basis:100%;margin:0;color:var(--dim)}
+#status.ok{color:var(--ok)}
+.row{display:flex;gap:8px;align-items:center}
+.row>button{flex:1}
+#display{min-width:0;font:600 clamp(44px,15vw,76px)/1 ui-monospace,Menlo,Consolas,monospace;color:var(--led);text-align:center;flex:2;font-variant-numeric:tabular-nums}
+#name{text-align:center;color:var(--dim);margin:8px 0 16px;min-height:1.45em}
+.step{min-height:76px;font-size:28px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(48px,1fr));gap:6px;max-height:260px;overflow:auto;margin-top:12px;padding:3px}
+#grid button{padding:0;font-variant-numeric:tabular-nums}
+label.s{display:flex;justify-content:space-between;margin-top:8px}
+input[type=range]{width:100%;height:44px;accent-color:var(--led)}
+.hint{color:var(--dim);font-size:14px;margin:8px 0 0}
+#songs{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px}
+#songs li{display:flex;gap:8px}
+#songs .go{flex:1;text-align:left;min-width:0;overflow-wrap:anywhere}
+#songs small{display:block;opacity:.8}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 ui-monospace,Menlo,monospace;margin:12px 0 0;max-height:240px;overflow:auto}
+summary{cursor:pointer;min-height:24px}
+#song{flex:1;min-width:0}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Control EAD10</h1>
+  <select id="ports" aria-label="Puerto MIDI" hidden></select>
+  <button id="connect">Conectar</button>
+  <p id="status" role="status">Conecta el EAD10 por USB y presiona Conectar.</p>
+</header>
+
+<section>
+  <h2>Escena</h2>
+  <div class="row" id="banks">
+    <button data-b="P">Preset 1–50</button>
+    <button data-b="U">Usuario 1–200</button>
+  </div>
+  <div class="row" style="margin-top:16px">
+    <button class="step" id="prev" aria-label="Escena anterior">−</button>
+    <div id="display" aria-live="polite">--</div>
+    <button class="step" id="next" aria-label="Escena siguiente">+</button>
+  </div>
+  <p id="name"></p>
+  <div id="grid"></div>
+</section>
+
+<div style="display:grid;gap:16px;align-content:start;min-width:0;grid-template-columns:minmax(0,1fr)">
+<section>
+  <h2>Niveles</h2>
+  <label class="s" for="rev"><span>Reverb</span><output id="revO">—</output></label>
+  <input type="range" id="rev" min="0" max="127" value="64">
+  <label class="s" for="eff"><span>Efecto</span><output id="effO">—</output></label>
+  <input type="range" id="eff" min="0" max="127" value="64">
+  <p class="hint">El módulo no informa su nivel actual. El guion significa que aún no lo has movido desde aquí en esta escena.</p>
+</section>
+
+<section>
+  <h2>Canciones</h2>
+  <form class="row" id="form">
+    <input type="text" id="song" placeholder="Nombre de la canción" aria-label="Nombre de la canción" maxlength="60" required>
+    <button style="flex:none">Guardar</button>
+  </form>
+  <p class="hint">Guarda la escena y los niveles que hayas movido.</p>
+  <ul id="songs"></ul>
+</section>
+</div>
+
+<details id="logBox">
+  <summary>Monitor MIDI</summary>
+  <pre id="log">Sin mensajes todavía.</pre>
+</details>
+</main>
+
+<script>
+// Mensajes según EAD10 Data List (Yamaha). Todo va por el canal MIDI 10.
+const CH = 9, CC = 0xB0 | CH, PC = 0xC0 | CH, CC_EFFECT = 16, CC_REVERB = 91;
+const SCENE_SETTLE_MS = 150; // espera antes de mandar niveles; ajustar con el módulo real
+
+// bank: 'P' preset, 'U' usuario; n empieza en 1
+function sceneToMidi(bank, n) {
+  const lsb = bank === 'P' ? 0 : n <= 100 ? 1 : 2;
+  return [[CC, 0, 125], [CC, 32, lsb], [PC, (n - 1) % 100]];
+}
+function midiToScene(msb, lsb, pc) {
+  if (msb !== 125) return null;
+  if (lsb === 0 && pc < 50) return { bank: 'P', n: pc + 1 };
+  if ((lsb === 1 || lsb === 2) && pc < 100) return { bank: 'U', n: pc + 1 + (lsb - 1) * 100 };
+  return null;
+}
+
+const $ = id => document.getElementById(id);
+const KEY = 'ead10-canciones';
+let access = null, out = null, inp = null, settle = 0;
+let bank = 'P', scene = null, rev = null, eff = null, rx = { msb: null, lsb: null };
+let songs = [];
+try { songs = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
+const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(songs)); } catch {} };
+const max = b => b === 'P' ? 50 : 200;
+
+const lines = [];
+function log(dir, d) {
+  lines.unshift(dir + '  ' + [...d].map(x => x.toString(16).padStart(2, '0').toUpperCase()).join(' '));
+  lines.length = Math.min(lines.length, 80);
+  $('log').textContent = lines.join('\n');
+}
+function status(t, ok) { $('status').textContent = t; $('status').className = ok ? 'ok' : ''; }
+function send(d) {
+  if (!out) { status('Sin conexión: el cambio no llegó al módulo.'); return; }
+  try { out.send(d); log('Envía ', d); } catch (e) { status('No se pudo enviar: ' + e.message); }
+}
+
+function render() {
+  $('display').textContent = scene ? scene.bank + String(scene.n).padStart(2, '0') : '--';
+  $('name').textContent = scene ? (scene.bank === 'P' ? 'Preset ' : 'Usuario ') + scene.n : 'Elige una escena';
+  document.querySelectorAll('#banks button').forEach(b => {
+    b.classList.toggle('on', b.dataset.b === bank); b.setAttribute('aria-pressed', b.dataset.b === bank);
+  });
+  if ($('grid').children.length !== max(bank)) {
+    $('grid').replaceChildren(...Array.from({ length: max(bank) }, (_, i) => {
+      const b = document.createElement('button'); b.textContent = i + 1;
+      b.onclick = () => setScene(bank, i + 1); return b;
+    }));
+  }
+  [...$('grid').children].forEach((b, i) =>
+    b.classList.toggle('on', !!scene && scene.bank === bank && scene.n === i + 1));
+  $('revO').textContent = rev ?? '—'; $('effO').textContent = eff ?? '—';
+  if (rev !== null) $('rev').value = rev;
+  if (eff !== null) $('eff').value = eff;
+}
+function setScene(b, n) {
+  clearTimeout(settle);
+  bank = b; scene = { bank: b, n }; rev = eff = null;
+  sceneToMidi(b, n).forEach(send); render();
+}
+function setLevel(which, v) {
+  if (which === 'rev') rev = v; else eff = v;
+  send([CC, which === 'rev' ? CC_REVERB : CC_EFFECT, v]); render();
+}
+function step(d) {
+  const m = max(bank), cur = scene && scene.bank === bank ? scene.n : (d > 0 ? 0 : 1);
+  setScene(bank, (cur - 1 + d + m) % m + 1);
+}
+
+function renderSongs() {
+  $('songs').replaceChildren(...songs.map((s, i) => {
+    const li = document.createElement('li'), go = document.createElement('button'), del = document.createElement('button');
+    const sm = document.createElement('small');
+    go.className = 'go'; go.textContent = s.name;
+    sm.textContent = (s.bank === 'P' ? 'Preset ' : 'Usuario ') + s.n +
+      (s.rev !== null ? ', reverb ' + s.rev : '') + (s.eff !== null ? ', efecto ' + s.eff : '');
+    go.append(sm);
+    go.onclick = () => {
+      setScene(s.bank, s.n);
+      settle = setTimeout(() => {
+        if (s.rev !== null) setLevel('rev', s.rev);
+        if (s.eff !== null) setLevel('eff', s.eff);
+      }, SCENE_SETTLE_MS);
+    };
+    del.textContent = 'Quitar'; del.setAttribute('aria-label', 'Quitar ' + s.name);
+    del.onclick = () => { songs.splice(i, 1); persist(); renderSongs(); };
+    li.append(go, del); return li;
+  }));
+}
+
+function onMidi(e) {
+  const d = e.data;
+  if (d[0] >= 0xF8) return; // Active Sensing y reloj
+  log('Recibe', d);
+  if (d[0] === CC && d[1] === 0) rx.msb = d[2];
+  else if (d[0] === CC && d[1] === 32) rx.lsb = d[2];
+  else if (d[0] === PC) {
+    const s = midiToScene(rx.msb, rx.lsb, d[1]);
+    if (s && !(scene && s.bank === scene.bank && s.n === scene.n)) {
+      clearTimeout(settle); scene = s; bank = s.bank; rev = eff = null; render();
+    }
+  }
+}
+function pick(id) {
+  if (inp) inp.onmidimessage = null;
+  out = access.outputs.get(id) || null;
+  inp = out ? [...access.inputs.values()].find(i => i.name === out.name) || null : null;
+  if (inp) inp.onmidimessage = onMidi;
+  if (out) { $('ports').value = id; status('Conectado a ' + out.name, true); }
+}
+function refresh() {
+  const list = [...access.outputs.values()].filter(o => o.state === 'connected');
+  $('ports').hidden = !list.length;
+  $('ports').replaceChildren(...list.map(o => new Option(o.name, o.id)));
+  if (!list.length) { pick(''); status('No veo dispositivos MIDI. Revisa el cable y que el EAD10 esté encendido.'); return; }
+  const same = out && list.find(o => o.id === out.id), ead = list.find(o => /ead/i.test(o.name));
+  if (same || ead) pick((same || ead).id);
+  else { pick(''); $('ports').prepend(new Option('Elige un puerto', '', true, true)); status('No encontré un puerto llamado EAD10. Elígelo en la lista.'); }
+}
+$('connect').onclick = async () => {
+  if (!navigator.requestMIDIAccess) { status('Este navegador no tiene Web MIDI. Usa Chrome o Edge en computadora, o Chrome en Android.'); return; }
+  try {
+    access = await navigator.requestMIDIAccess();
+    access.onstatechange = refresh; refresh();
+  } catch { status('El navegador no dio permiso para usar MIDI. Actívalo en los permisos de la página.'); }
+};
+$('ports').onchange = e => pick(e.target.value);
+$('prev').onclick = () => step(-1);
+$('next').onclick = () => step(1);
+document.querySelectorAll('#banks button').forEach(b => b.onclick = () => { bank = b.dataset.b; render(); });
+$('rev').oninput = e => setLevel('rev', +e.target.value);
+$('eff').oninput = e => setLevel('eff', +e.target.value);
+$('form').onsubmit = e => {
+  e.preventDefault();
+  const name = $('song').value.trim();
+  if (!name) return;
+  if (!scene) { status('Elige una escena antes de guardar la canción.'); return; }
+  songs.push({ name, ...scene, rev, eff }); persist(); renderSongs(); $('song').value = '';
+};
+render(); renderSongs();
+</script>
+</body>
+</html>
